@@ -941,6 +941,11 @@
 }
 .resp-card {
   margin: 0;
+  display: grid;
+  gap: 12px;
+}
+.fundo-pick {
+  margin-top: 0;
 }
 .resp-select {
   position: relative;

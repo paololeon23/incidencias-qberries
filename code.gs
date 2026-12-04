@@ -27,7 +27,8 @@ var HEADERS = [
   "Nivel",
   "Incidencia",
   "Responsable",
-  "DNI responsable"
+  "DNI responsable",
+  "Fundo"
 ].concat(COUNT_COLS.map(function (item) { return item.header; })).concat([
   "Acumulado",
   "Texto"
@@ -281,7 +282,7 @@ function formatearHoja_(sh) {
     .setHorizontalAlignment("center")
     .setVerticalAlignment("middle")
     .setWrap(true);
-  var widths = [118, 92, 58, 200, 86, 84, 120, 160, 170, 100, 78, 64, 88, 52, 52, 58, 78, 78, 300];
+  var widths = [118, 92, 58, 200, 86, 84, 120, 160, 170, 100, 95, 78, 64, 88, 52, 52, 58, 78, 78, 300];
   for (var i = 0; i < HEADERS.length; i++) {
     sh.setColumnWidth(i + 1, widths[i] || 90);
   }
@@ -569,6 +570,7 @@ function actaDeFila_(header, row) {
     id: id,
     fecha: fechaCorta_(cell("Fecha")),
     hora: horaCorta_(cell("Hora")),
+    fundo: String(cell("Fundo") || ""),
     tipo: tipo,
     motivoLabel: String(cell("Incidencia") || cell("Motivo") || ""),
     conteos: conteos,
@@ -631,7 +633,8 @@ function rowFromActa_(acta) {
     nivelLabel_(acta, acumulado),
     acta.motivoLabel || "",
     responsable.nombre || "",
-    responsable.dni || ""
+    responsable.dni || "",
+    acta.fundo || ""
   ].concat(COUNT_COLS.map(function (item) {
     return numero_(conteos[item.id]) || "";
   })).concat([

@@ -63,7 +63,7 @@
 
   const IMG = window.QB_IMG || { check: "./icons/aprobacion.png", logo: "./assets/icon-192.png", supervisor: "./assets/Supervisor.png" };
   const PAGE = 6;
-  const APP_VERSION = "11.7";
+  const APP_VERSION = "11.19";
   const app = document.getElementById("app");
   const actions = document.getElementById("actions");
   const loader = document.getElementById("loader");
@@ -112,6 +112,7 @@
       trabajador: null,
       evaluador: null,
       supervisor: null,
+      fundo: "LICAPA I",
       lote: null,
       criterios: { rojizo: "", verde: "", sobremaduro: "", dano: "", pedunculo: "", descarte: "" },
       marcados: [],
@@ -542,6 +543,14 @@
     return !!(draft.trabajador || (draft.marcados && draft.marcados.length) || String(draft.descripcion).trim());
   }
 
+  function safeLocalSet(key, value) {
+    try { localStorage.setItem(key, value); } catch (error) {}
+  }
+
+  function safeLocalRemove(key) {
+    try { localStorage.removeItem(key); } catch (error) {}
+  }
+
   function persistDraft() {
     try {
       sessionStorage.setItem("qb-draft", JSON.stringify({
@@ -552,9 +561,10 @@
         searchMode: state.searchMode
       }));
       if (state.draft.evaluador) {
-        localStorage.setItem("qb-evaluador", JSON.stringify(state.draft.evaluador));
+        safeLocalSet("qb-evaluador", JSON.stringify(state.draft.evaluador));
       }
-      if (state.draft.supervisor) localStorage.setItem("qb-responsable", JSON.stringify(state.draft.supervisor));
+      if (state.draft.supervisor) safeLocalSet("qb-responsable", JSON.stringify(state.draft.supervisor));
+      if (state.draft.fundo) safeLocalSet("qb-fundo", String(state.draft.fundo));
     } catch (error) {
       /* el teléfono puede rechazar la firma si no hay espacio */
     }
@@ -564,6 +574,8 @@
     try {
       const savedEval = localStorage.getItem("qb-evaluador");
       if (savedEval) state.draft.evaluador = JSON.parse(savedEval);
+      const savedFundo = localStorage.getItem("qb-fundo");
+      if (savedFundo) state.draft.fundo = String(savedFundo);
       const raw = sessionStorage.getItem("qb-draft");
       if (!raw) return;
       const saved = JSON.parse(raw);
@@ -591,10 +603,13 @@
     }
     const evaluador = keepEvaluador ? state.draft.evaluador : null;
     const supervisor = state.draft.supervisor || null;
+    const fundo = state.draft.fundo || "LICAPA I";
     state.draft = emptyDraft();
     state.draft.evaluador = evaluador;
     state.draft.supervisor = supervisor;
-    if (supervisor) localStorage.setItem("qb-responsable", JSON.stringify(supervisor));
+    state.draft.fundo = fundo;
+    if (supervisor) safeLocalSet("qb-responsable", JSON.stringify(supervisor));
+    safeLocalSet("qb-fundo", String(fundo));
     state.step = 1;
     state.maxReached = 1;
     state.query = "";
@@ -604,7 +619,7 @@
     state.signed = false;
     state.histIncOpen = false;
     state.verifyOk = false;
-    sessionStorage.removeItem("qb-draft");
+    try { sessionStorage.removeItem("qb-draft"); } catch (error) {}
   }
 
   function openDb() {
@@ -789,11 +804,8 @@
     if (state.pulling) return;
     state.pulling = true;
     try {
-      const signal = netSignal(10000);
       const marcas = Date.now();
-      const response = await fetch(conConsulta_(syncUrl(), { t: marcas }), { cache: "no-store", redirect: "follow", signal });
-      if (!response.ok) throw new Error("api");
-      const remote = await response.json();
+      const remote = await fetchJsonSync_({ t: marcas }, 30000, 2);
       const lista = Array.isArray(remote) ? remote : [];
       mezclarActas(lista.map((acta) => Object.assign({}, acta, { pending: false, synced: true, confirmado: true })));
       state.campoOnline = true;
@@ -814,6 +826,26 @@
     const join = url.includes("?") ? "&" : "?";
     const query = Object.entries(params).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
     return `${url}${join}${query}`;
+  }
+
+  async function fetchJsonSync_(params, timeoutMs, attempts) {
+    const tries = attempts || 2;
+    const timeout = timeoutMs || 30000;
+    let last = null;
+    for (let i = 0; i < tries; i += 1) {
+      try {
+        const response = await fetch(conConsulta_(syncUrl(), params), {
+          cache: "no-store",
+          redirect: "follow",
+          signal: netSignal(timeout)
+        });
+        if (!response.ok) throw new Error("api");
+        return await response.json();
+      } catch (error) {
+        last = error;
+      }
+    }
+    throw last || new Error("api");
   }
 
   function mezclarActas(lista) {
@@ -844,9 +876,7 @@
   async function historiaDe(dni) {
     if (!dni || !navigator.onLine) return null;
     try {
-      const response = await fetch(conConsulta_(syncUrl(), { dni }), { cache: "no-store", redirect: "follow", signal: netSignal(10000) });
-      if (!response.ok) return null;
-      const remote = await response.json();
+      const remote = await fetchJsonSync_({ dni }, 20000, 2);
       if (!Array.isArray(remote)) return null;
       mezclarActas(remote.map((acta) => Object.assign({}, acta, { pending: false, synced: true, confirmado: true })));
       idbReplace(state.actas);
@@ -1105,6 +1135,11 @@
               <strong>${state.draft.supervisor ? esc(titleCase(state.draft.supervisor.nombre)) : "Elige al responsable"}</strong>
               ${icon("chevron", 18)}
             </button>
+            <button type="button" class="resp-select fundo-pick" data-act="open-fundo" aria-label="Fundo">
+              <span>Fundo</span>
+              <strong>${esc(String(state.draft.fundo || "LICAPA I"))}</strong>
+              ${icon("chevron", 18)}
+            </button>
           </section>
           <section class="section-card finder${state.draft.supervisor ? "" : " is-locked"}">
             <div class="section-head">
@@ -1319,9 +1354,11 @@
     }
     const evaluador = state.draft.evaluador;
     const supervisor = state.draft.supervisor;
+    const fundo = state.draft.fundo;
     state.draft = emptyDraft();
     state.draft.evaluador = evaluador;
     state.draft.supervisor = supervisor;
+    state.draft.fundo = fundo || "LICAPA I";
     state.draft.trabajador = Object.assign({}, worker, { fueraDePadron: false });
     state.query = worker.dni;
     state.searchMode = "dni";
@@ -1971,9 +2008,11 @@
 
   function openPicker(kind) {
     picker.kind = kind;
-    const titles = { evaluador: "Evaluador", lote: "Lote de Licapa", supervisor: "Responsable" };
+    const titles = { evaluador: "Evaluador", lote: "Lote de Licapa", supervisor: "Responsable", fundo: "Fundo" };
     document.getElementById("picker-title").textContent = titles[kind];
-    document.getElementById("picker-q").value = "";
+    const qInput = document.getElementById("picker-q");
+    qInput.value = "";
+    if (qInput.parentElement) qInput.parentElement.hidden = kind === "fundo";
     if (kind === "evaluador") {
       picker.items = state.evaluadores.map((person) => ({
         id: person.dni,
@@ -1985,6 +2024,12 @@
         id: person.dni,
         title: titleCase(person.nombre),
         meta: `DNI ${person.dni}`
+      }));
+    } else if (kind === "fundo") {
+      picker.items = ["LICAPA I", "LICAPA II", "LICAPA III", "LICAPA IV"].map((name) => ({
+        id: name,
+        title: name,
+        meta: "Fundo"
       }));
     } else {
       picker.items = state.lotes.map((lote) => ({
@@ -1998,7 +2043,7 @@
     overlay.classList.add("open");
     overlay.setAttribute("aria-hidden", "false");
     document.documentElement.classList.add("precise-open");
-    setTimeout(() => document.getElementById("picker-q").focus(), 60);
+    if (kind !== "fundo") setTimeout(() => document.getElementById("picker-q").focus(), 60);
   }
 
   function closePicker() {
@@ -2006,6 +2051,8 @@
     overlay.classList.remove("open");
     overlay.setAttribute("aria-hidden", "true");
     document.documentElement.classList.remove("precise-open");
+    const qInput = document.getElementById("picker-q");
+    if (qInput.parentElement) qInput.parentElement.hidden = false;
   }
 
   function paintPicker() {
@@ -2023,7 +2070,11 @@
       list.innerHTML = `<p class="precise-empty">Sin resultados</p>`;
       return;
     }
-    const chosen = picker.kind === "supervisor" && state.draft.supervisor ? state.draft.supervisor.dni : "";
+    const chosen = picker.kind === "supervisor" && state.draft.supervisor
+      ? state.draft.supervisor.dni
+      : picker.kind === "fundo"
+        ? String(state.draft.fundo || "LICAPA I")
+        : "";
     list.innerHTML = items.map((item) => `
       <button type="button" class="precise-option ${item.id === chosen ? "selected" : ""}" data-act="pick-item" data-id="${esc(item.id)}">
         <span class="opt-title">${esc(item.title)}</span>
@@ -2038,12 +2089,14 @@
     } else if (picker.kind === "supervisor") {
       if (!id) {
         state.draft.supervisor = null;
-        localStorage.removeItem("qb-responsable");
+        safeLocalRemove("qb-responsable");
       }
       else {
         const person = state.supervisores.find((item) => item.dni === id);
         if (person) state.draft.supervisor = { dni: person.dni, nombre: person.nombre };
       }
+    } else if (picker.kind === "fundo") {
+      state.draft.fundo = String(id || "LICAPA I");
     } else if (picker.kind === "lote") {
       const lote = state.lotes.find((item) => item.codLote === id);
       if (lote) {
@@ -2105,6 +2158,7 @@
       fecha: prev && prev.fecha ? prev.fecha : stamp.fecha,
       hora: prev && prev.hora ? prev.hora : stamp.hora,
       fechaLarga: prev && prev.fechaLarga ? prev.fechaLarga : longDate(),
+      fundo: String(state.draft.fundo || "LICAPA I"),
       tipo: medida,
       motivoId: criterios.map((item) => item.id).join(","),
       motivoLabel: criterios.map((item) => item.label).join(", "),
@@ -2394,31 +2448,40 @@
       btn.classList.add("is-busy");
       btn.innerHTML = `<span class="btn-spin"></span>Guardando`;
     }
+    acta.confirmado = true;
+    acta.pending = true;
+    acta.synced = false;
+    let localSaved = false;
     try {
-      acta.confirmado = true;
-      acta.pending = true;
-      acta.synced = false;
-      let uploaded = false;
-      if (navigator.onLine) uploaded = await pushActa(acta, { attempts: 1, ms: 40000 });
-      if (uploaded) {
-        acta.pending = false;
-        acta.synced = true;
-        toast("Incidencia guardada");
-      } else {
-        toast(navigator.onLine ? "Quedó pendiente y sube solo." : "Sin señal. Quedó pendiente.", "warn");
-      }
       await idbPut(acta);
+      localSaved = true;
+    } catch (error) {
+      localSaved = false;
+    }
+    if (!localSaved) {
+      toast("No se pudo guardar", "error");
       clearDraft(true);
       go("home");
-    } catch (error) {
-      toast("No se pudo guardar", "error");
-      if (btn) {
-        btn.disabled = false;
-        btn.classList.remove("is-busy");
-        btn.textContent = "Guardar incidencia";
-      }
-    } finally {
       state.saving = false;
+      return;
+    }
+
+    // Respuesta inmediata: se guarda en teléfono y se suelta la UI al instante.
+    toast("Incidencia guardada");
+    clearDraft(true);
+    go("home");
+    state.saving = false;
+
+    // Sube en segundo plano para no dejar el botón en "Guardando".
+    if (navigator.onLine) {
+      pushActa(acta, { attempts: 1, ms: 40000 })
+        .then(async (uploaded) => {
+          if (!uploaded) return;
+          acta.pending = false;
+          acta.synced = true;
+          await idbPut(acta).catch(() => {});
+        })
+        .catch(() => {});
     }
   }
 
@@ -2799,7 +2862,7 @@
     if (act === "retry") return boot();
     if (act === "install") return doInstall();
     if (act === "dismiss-install") {
-      localStorage.setItem("qb-install-dismiss", "1");
+      safeLocalSet("qb-install-dismiss", "1");
       paintInstall();
       return;
     }
@@ -2853,6 +2916,7 @@
     if (act === "open-evaluador") return openPicker("evaluador");
     if (act === "open-lote") return openPicker("lote");
     if (act === "open-supervisor") return openPicker("supervisor");
+    if (act === "open-fundo") return openPicker("fundo");
     if (act === "fase") return;
     if (act === "toggle-hist-inc") {
       state.histIncOpen = !state.histIncOpen;
@@ -2989,7 +3053,7 @@
   }
 
   function toggleTransfer() {
-    localStorage.setItem("qb-auto-transfer", autoTransfer() ? "0" : "1");
+    safeLocalSet("qb-auto-transfer", autoTransfer() ? "0" : "1");
     paintAjustes();
     if (autoTransfer()) {
       toast("Transferencia automática activa");
@@ -2998,18 +3062,18 @@
   }
 
   async function refrescarCampo() {
-    const signal = netSignal(10000);
     const marcas = Date.now();
     const inicio = performance.now();
-    const response = await fetch(conConsulta_(syncUrl(), { t: marcas }), { cache: "no-store", redirect: "follow", signal });
     let ok = false;
-    if (response && response.ok) {
-      const remote = await response.json().catch(() => null);
+    try {
+      const remote = await fetchJsonSync_({ t: marcas }, 30000, 2);
       if (Array.isArray(remote)) {
         ok = true;
         mezclarActas(remote.map((acta) => Object.assign({}, acta, { pending: false, synced: true, confirmado: true })));
         idbReplace(state.actas);
       }
+    } catch (error) {
+      ok = false;
     }
     const segundos = Math.round((performance.now() - inicio) / 100) / 10;
     if (state.screen === "home") paintHomeSearch();
