@@ -62,6 +62,19 @@
   letter-spacing: 0;
   text-transform: none;
 }
+.obs-tile {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #DDE8DF;
+  background: #F3FAF4;
+  color: #1F5A2D;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
 
 /* Columna de teléfono en escritorio, para revisar el flujo sin estirarlo */
 @media (min-width: 840px) {
@@ -103,7 +116,7 @@
   padding-bottom: calc(24px + var(--actions-h) + var(--kb, 0px) + env(safe-area-inset-bottom, 0px));
 }
 #screen-acta .panel-scroll {
-  padding-bottom: calc(24px + var(--actions-h) + var(--kb, 0px) + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(-23px + var(--actions-h) + var(--kb, 0px) + env(safe-area-inset-bottom, 0px));
 }
 #screen-historial .panel-scroll {
   padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));

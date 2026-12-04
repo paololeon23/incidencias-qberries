@@ -1,7 +1,11 @@
 /** Apps Script pegado al Excel INCIDENCIAS.
- *  Hoja 1 (antigua): archivo. No se escribe más ahí.
- *  Hoja ACUMULADOS: cantidades por incidencia. Sin Llamada/Carta/DT. Sin duplicados. */
+ *  Hoja ACUMULADOS: cantidades por incidencia (app campo).
+ *  Hoja SEGUIMIENTO: estado RR.HH. actual por Código (web panel).
+ *  Hoja HISTORIAL: eventos de seguimiento enlazados por Código.
+ *  Pegar TODO este archivo en el editor Apps Script y volver a desplegar la web app. */
 var SHEET_ACTIVA = "ACUMULADOS";
+var SHEET_SEGUIMIENTO = "SEGUIMIENTO";
+var SHEET_HISTORIAL = "HISTORIAL";
 
 var COUNT_COLS = [
   { id: "instruccion", header: "Instrucción" },
@@ -29,41 +33,120 @@ var HEADERS = [
   "Texto"
 ]);
 
+var SEG_HEADERS = [
+  "Código",
+  "Estado",
+  "Acción",
+  "Fecha atención",
+  "Observación",
+  "Actualizado",
+  "Usuario"
+];
+
+var HIST_HEADERS = [
+  "Id",
+  "Código",
+  "Cuando",
+  "Estado",
+  "Acción",
+  "Fecha atención",
+  "Observación",
+  "Texto",
+  "Usuario"
+];
+
+function juntarPanel_(actas) {
+  var cases = leerSeguimientoMap_();
+  var histMap = leerHistorialMap_();
+  var data = (actas || []).map(function (acta) {
+    var id = String((acta && acta.id) || "");
+    var seg = cases[id] || {
+      estado: "pendiente",
+      accion: "",
+      fechaAtencion: "",
+      observacion: "",
+      actualizado: "",
+      usuario: ""
+    };
+    return {
+      id: acta.id,
+      fecha: acta.fecha,
+      hora: acta.hora,
+      tipo: acta.tipo,
+      motivoLabel: acta.motivoLabel,
+      conteos: acta.conteos,
+      acumulado: acta.acumulado,
+      descripcion: acta.descripcion,
+      texto: acta.texto,
+      trabajador: acta.trabajador,
+      supervisor: acta.supervisor,
+      columnas: acta.columnas,
+      progreso: acta.progreso,
+      /* columnas RR.HH. ya unidas */
+      estadoRrhh: normEstadoApi_(seg.estado || "pendiente"),
+      accionRrhh: String(seg.accion || ""),
+      fechaAtencion: String(seg.fechaAtencion || ""),
+      observacionRrhh: String(seg.observacion || ""),
+      actualizadoRrhh: String(seg.actualizado || ""),
+      historial: histMap[id] || []
+    };
+  });
+  return {
+    ok: true,
+    data: data,
+    records: data,
+    cases: cases,
+    historial: histMap
+  };
+}
+
 function doGet(e) {
   var params = e && e.parameter ? e.parameter : {};
   return json_(withLock_(function () {
     var activa = sheetActiva_();
-    var archivo = sheetArchivo_();
-    if (params.dni) return leerDni_(activa, archivo, String(params.dni));
-    return leerRecientes_(activa, archivo, 1);
+    var panel = String(params.panel || "") === "1" || String(params.rrhh || "") === "1";
+    var actas = params.dni ? leerDni_(activa, String(params.dni)) : leerTodo_(activa);
+
+    /* App campo: GET simple = solo array ACUMULADOS (sin romper). */
+    if (!panel) return actas;
+
+    /* Panel web: junta ACUMULADOS + SEGUIMIENTO + HISTORIAL. */
+    sheetSeguimiento_();
+    sheetHistorial_();
+    return juntarPanel_(actas);
   }));
 }
 
 function doPost(e) {
   var body = {};
   try {
-    body = JSON.parse(e.postData.contents);
+    body = JSON.parse((e && e.postData && e.postData.contents) || "{}");
   } catch (error) {
     body = {};
   }
-  withLock_(function () {
+  var out = withLock_(function () {
+    if (body.action === "seguimiento" && body.id) {
+      return guardarSeguimiento_(body);
+    }
     var sh = sheetActiva_();
     if (body.action === "delete" && body.id) {
       borrarFila_(sh, body.id);
-      return;
+      return { ok: true, deleted: String(body.id) };
     }
     var acta = body.acta || body;
-    if (acta && acta.id) {
+    if (acta && acta.id && body.action !== "seguimiento") {
       delete acta.pending;
       delete acta.synced;
       delete acta.confirmado;
       guardarFila_(sh, acta);
+      return { ok: true, id: String(acta.id) };
     }
+    return { ok: false, error: "Sin acción válida" };
   });
-  return json_({ ok: true });
+  return json_(out || { ok: true });
 }
 
-/** Ejecutar una vez: recrea encabezados de ACUMULADOS (cantidades). No toca la hoja antigua. */
+/** Ejecutar una vez: recrea encabezados de ACUMULADOS. No toca la hoja antigua. */
 function crearEncabezados() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw new Error("El script tiene que estar dentro del Excel INCIDENCIAS.");
@@ -78,6 +161,15 @@ function crearEncabezados() {
   sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
   if (saved.length) writeAll_(sh, dedupeActas_(saved));
   formatearHoja_(sh);
+  sheetSeguimiento_();
+  sheetHistorial_();
+}
+
+/** Ejecutar una vez si hace falta: crea SEGUIMIENTO + HISTORIAL. */
+function crearHojasRrhh() {
+  sheetSeguimiento_();
+  sheetHistorial_();
+  return "OK SEGUIMIENTO + HISTORIAL";
 }
 
 function sheetArchivo_() {
@@ -85,7 +177,11 @@ function sheetArchivo_() {
   if (!ss) throw new Error("El script tiene que estar dentro del Excel INCIDENCIAS.");
   var sheets = ss.getSheets();
   for (var i = 0; i < sheets.length; i++) {
-    if (sheets[i].getName() !== SHEET_ACTIVA) return sheets[i];
+    if (sheets[i].getName() !== SHEET_ACTIVA &&
+        sheets[i].getName() !== SHEET_SEGUIMIENTO &&
+        sheets[i].getName() !== SHEET_HISTORIAL) {
+      return sheets[i];
+    }
   }
   return sheets[0] || null;
 }
@@ -101,6 +197,54 @@ function sheetActiva_() {
     asegurarEncabezados_(sh, false);
   }
   return sh;
+}
+
+function asegurarEncabezadosHoja_(sh, headers, force) {
+  var width = Math.max(sh.getLastColumn(), headers.length);
+  var first = width ? sh.getRange(1, 1, 1, width).getValues()[0] : [];
+  var missing = force || !first.length || headers.some(function (name, index) {
+    return first[index] !== name;
+  });
+  if (!missing) return;
+  sh.clear();
+  while (sh.getMaxColumns() < headers.length) sh.insertColumnsAfter(sh.getMaxColumns(), 1);
+  if (sh.getMaxColumns() > headers.length) {
+    sh.deleteColumns(headers.length + 1, sh.getMaxColumns() - headers.length);
+  }
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+  formatearEncabezado_(sh, headers);
+}
+
+function sheetSeguimiento_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_SEGUIMIENTO);
+  if (!sh) sh = ss.insertSheet(SHEET_SEGUIMIENTO);
+  asegurarEncabezadosHoja_(sh, SEG_HEADERS, false);
+  try { sh.setTabColor("#2F5D22"); } catch (e) {}
+  return sh;
+}
+
+function sheetHistorial_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_HISTORIAL);
+  if (!sh) sh = ss.insertSheet(SHEET_HISTORIAL);
+  asegurarEncabezadosHoja_(sh, HIST_HEADERS, false);
+  try { sh.setTabColor("#B86F1F"); } catch (e) {}
+  return sh;
+}
+
+function formatearEncabezado_(sh, headers) {
+  sh.setFrozenRows(1);
+  sh.setRowHeight(1, 32);
+  var head = sh.getRange(1, 1, 1, headers.length);
+  head
+    .setFontFamily("Arial")
+    .setFontSize(9)
+    .setFontWeight("bold")
+    .setFontColor("#FFFFFF")
+    .setBackground("#1F3D2A")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle");
 }
 
 function asegurarEncabezados_(sh, force) {
@@ -153,7 +297,7 @@ function formatearHoja_(sh) {
   sh.getRange(2, colIndex_("Fecha"), rows, 2).setHorizontalAlignment("center");
   sh.getRange(2, colIndex_("DNI"), rows, 1).setHorizontalAlignment("center");
   sh.getRange(2, colIndex_("Instrucción"), rows, COUNT_COLS.length + 1).setHorizontalAlignment("center");
-  sh.getRange(2, colIndex_("Texto"), rows, 1).setWrap(false);
+  sh.getRange(2, colIndex_("Texto"), rows, 1).setWrap(false).setHorizontalAlignment("left");
   sh.getRange(2, 1, Math.max(rows, 400), HEADERS.length)
     .setBorder(true, true, true, true, true, true, "#D7DED8", SpreadsheetApp.BorderStyle.SOLID);
   aplicarZebra_(sh);
@@ -244,26 +388,11 @@ function dedupeActas_(lista) {
   return out;
 }
 
-function leerRecientes_(activa, archivo, dias) {
-  var recientes = [];
-  function tomar(sh) {
-    if (!sh) return;
-    var last = sh.getLastRow();
-    if (last < 2) return;
-    var start = Math.max(2, last - 399);
-    var header = headerRow_(sh);
-    var rows = sh.getRange(start, 1, last - start + 1, header.length).getValues();
-    rows.forEach(function (row) {
-      var acta = actaDeFila_(header, row);
-      if (acta && esReciente_(row[1], dias)) recientes.push(acta);
-    });
-  }
-  tomar(activa);
-  tomar(archivo);
-  return dedupeActas_(recientes);
+function leerTodo_(activa) {
+  return dedupeActas_(readActas_(activa));
 }
 
-function leerDni_(activa, archivo, dni) {
+function leerDni_(activa, dni) {
   var list = [];
   function tomar(sh) {
     if (!sh) return;
@@ -280,23 +409,8 @@ function leerDni_(activa, archivo, dni) {
       if (acta) list.push(acta);
     }
   }
-  tomar(archivo);
   tomar(activa);
   return dedupeActas_(list);
-}
-
-function esReciente_(fecha, dias) {
-  var f = fecha;
-  if (Object.prototype.toString.call(f) !== "[object Date]") {
-    var parts = String(fecha || "").split("/");
-    if (parts.length !== 3) return true;
-    f = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-  }
-  if (isNaN(f.getTime())) return true;
-  var limite = new Date();
-  limite.setHours(0, 0, 0, 0);
-  limite.setDate(limite.getDate() - (dias - 1));
-  return f >= limite;
 }
 
 function idsMarcados_(acta) {
@@ -323,7 +437,6 @@ function idsMarcados_(acta) {
   }).filter(Boolean);
 }
 
-/** Recalcula cantidades: historial real del DNI + 1 por cada ítem de ESTE registro. */
 function recalcularConteos_(activa, archivo, acta) {
   var conteos = {};
   COUNT_COLS.forEach(function (item) { conteos[item.id] = 0; });
@@ -375,7 +488,7 @@ function guardarFila_(sh, acta) {
   sh.getRange(fila, colIndex_("Fecha"), 1, 2).setHorizontalAlignment("center");
   sh.getRange(fila, colIndex_("DNI")).setHorizontalAlignment("center");
   pintarCantidades_(sh, fila, conteos, acumulado);
-  sh.getRange(fila, colIndex_("Texto")).setWrap(false);
+  sh.getRange(fila, colIndex_("Texto")).setWrap(false).setHorizontalAlignment("left");
 }
 
 function borrarFila_(sh, id) {
@@ -545,14 +658,252 @@ function horaCorta_(value) {
 }
 
 function textoFinal_(acta) {
-  var texto = textoCorrido_(acta.texto);
-  var nota = textoCorrido_(acta.descripcion);
-  if (!nota || texto.toLowerCase().indexOf(nota.toLowerCase()) !== -1) return texto;
-  return textoCorrido_(texto + " " + nota);
+  var nota = textoCorrido_(acta && acta.descripcion);
+  if (nota) return nota;
+  return observacionDesdeTexto_(acta && acta.texto);
 }
 
 function textoCorrido_(text) {
   return String(text || "").replace(/\s*\n+\s*/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+function observacionDesdeTexto_(text) {
+  var full = textoCorrido_(text);
+  if (!full) return "";
+  var marker = "Queda constancia del registro.";
+  var i = full.toLowerCase().indexOf(marker.toLowerCase());
+  if (i < 0) return "";
+  var tail = textoCorrido_(full.slice(i + marker.length));
+  return tail;
+}
+
+function nowStamp_() {
+  return Utilities.formatDate(new Date(), "America/Lima", "dd/MM/yyyy HH:mm");
+}
+
+function fechaAtencionFmt_(value) {
+  var s = String(value || "").trim();
+  var iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return iso[3] + "/" + iso[2] + "/" + iso[1];
+  return s;
+}
+
+function fechaAtencionIso_(value) {
+  var s = String(value || "").trim();
+  var iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return s;
+  var dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (dmy) {
+    return dmy[3] + "-" + ("0" + dmy[2]).slice(-2) + "-" + ("0" + dmy[1]).slice(-2);
+  }
+  return "";
+}
+
+function estadoLabel_(id) {
+  var map = {
+    pendiente: "Pendiente",
+    revision: "En revisión",
+    seguimiento: "En revisión",
+    atendida: "En revisión",
+    cerrada: "Cerrada"
+  };
+  return map[String(id || "")] || String(id || "Pendiente");
+}
+
+function normEstadoApi_(id) {
+  var s = String(id || "pendiente");
+  if (s === "seguimiento" || s === "atendida") return "revision";
+  if (s === "revision" || s === "cerrada" || s === "pendiente") return s;
+  return "pendiente";
+}
+
+function leerSeguimientoMap_() {
+  var sh = sheetSeguimiento_();
+  var last = sh.getLastRow();
+  var map = {};
+  if (last < 2) return map;
+  var values = sh.getRange(2, 1, last - 1, SEG_HEADERS.length).getValues();
+  for (var i = 0; i < values.length; i++) {
+    var id = String(values[i][0] || "");
+    if (!id) continue;
+    map[id] = {
+      estado: normEstadoApi_(values[i][1] || "pendiente"),
+      accion: String(values[i][2] || ""),
+      fechaAtencion: fechaAtencionIso_(values[i][3]),
+      observacion: String(values[i][4] || ""),
+      actualizado: String(values[i][5] || ""),
+      usuario: String(values[i][6] || "")
+    };
+  }
+  return map;
+}
+
+function leerHistorialMap_() {
+  var sh = sheetHistorial_();
+  var last = sh.getLastRow();
+  var map = {};
+  if (last < 2) return map;
+  var values = sh.getRange(2, 1, last - 1, HIST_HEADERS.length).getValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    var codigo = String(values[i][1] || "");
+    if (!codigo) continue;
+    if (!map[codigo]) map[codigo] = [];
+    map[codigo].push({
+      id: String(values[i][0] || ""),
+      when: String(values[i][2] || ""),
+      estado: String(values[i][3] || ""),
+      accion: String(values[i][4] || ""),
+      fechaAtencion: String(values[i][5] || ""),
+      observacion: String(values[i][6] || ""),
+      text: String(values[i][7] || ""),
+      usuario: String(values[i][8] || "")
+    });
+  }
+  Object.keys(map).forEach(function (key) {
+    map[key] = map[key].slice(0, 40);
+  });
+  return map;
+}
+
+function upsertSeguimiento_(payload) {
+  var sh = sheetSeguimiento_();
+  var id = String(payload.id || "");
+  var last = sh.getLastRow();
+  var fila = last + 1;
+  if (last >= 2) {
+    var ids = sh.getRange(2, 1, last - 1, 1).getValues();
+    for (var i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]) === id) {
+        fila = i + 2;
+        break;
+      }
+    }
+  }
+  var row = [[
+    id,
+    String(payload.estado || "pendiente"),
+    String(payload.accion || ""),
+    fechaAtencionFmt_(payload.fechaAtencion),
+    textoCorrido_(payload.observacion),
+    String(payload.when || nowStamp_()),
+    String(payload.usuario || "")
+  ]];
+  var rango = sh.getRange(fila, 1, 1, SEG_HEADERS.length);
+  rango.setValues(row);
+  rango
+    .setFontFamily("Arial")
+    .setFontSize(10)
+    .setVerticalAlignment("middle")
+    .setBorder(true, true, true, true, false, false, "#D7DED8", SpreadsheetApp.BorderStyle.SOLID);
+  rango.setBackground(fila % 2 === 0 ? "#F7FAF7" : "#FFFFFF");
+}
+
+function appendHistorial_(payload) {
+  var sh = sheetHistorial_();
+  var idEv = String(payload.eventId || ("H-" + Utilities.getUuid().replace(/-/g, "").slice(0, 12)));
+  var estado = String(payload.estado || "pendiente");
+  var accion = String(payload.accion || "");
+  var obs = textoCorrido_(payload.observacion);
+  var texto = textoCorrido_(payload.text) ||
+    (estadoLabel_(estado) + " · " + accion + (obs ? " — " + obs : ""));
+  var fila = sh.getLastRow() + 1;
+  if (fila < 2) fila = 2;
+  var row = [[
+    idEv,
+    String(payload.id || ""),
+    String(payload.when || nowStamp_()),
+    estado,
+    accion,
+    fechaAtencionFmt_(payload.fechaAtencion),
+    obs,
+    texto,
+    String(payload.usuario || "")
+  ]];
+  var rango = sh.getRange(fila, 1, 1, HIST_HEADERS.length);
+  rango.setValues(row);
+  rango
+    .setFontFamily("Arial")
+    .setFontSize(10)
+    .setVerticalAlignment("middle")
+    .setBorder(true, true, true, true, false, false, "#D7DED8", SpreadsheetApp.BorderStyle.SOLID);
+  rango.setBackground(fila % 2 === 0 ? "#FFF8F0" : "#FFFFFF");
+  return idEv;
+}
+
+var FLUJO_NEXT_ = {
+  pendiente: { revision: 1, cerrada: 1 },
+  revision: { revision: 1, cerrada: 1 },
+  cerrada: { cerrada: 1 }
+};
+
+function validarSeguimientoApi_(prevEstado, body) {
+  var from = normEstadoApi_(prevEstado);
+  var to = normEstadoApi_(body.estado);
+  var accion = String(body.accion || "");
+  var obs = textoCorrido_(body.observacion);
+  var fecha = String(body.fechaAtencion || "");
+  if (from === "cerrada" && to !== "cerrada") {
+    return "El caso cerrado no puede regresar a otro estado.";
+  }
+  if (from === "cerrada") {
+    return "El caso ya está cerrado. No se puede modificar.";
+  }
+  if (to === "pendiente") {
+    return "Pendiente es automático. Elija En revisión o Cerrada.";
+  }
+  if (!FLUJO_NEXT_[from] || !FLUJO_NEXT_[from][to]) {
+    return "Transición no permitida: " + from + " → " + to;
+  }
+  if (!accion) return "Falta acción tomada.";
+  if (to === "cerrada" && accion !== "Cierre del caso") {
+    return "Para cerrar, la acción debe ser Cierre del caso.";
+  }
+  if (accion === "Cierre del caso") to = "cerrada";
+  if (to === "revision" || to === "cerrada") {
+    if (!obs) return "Observación obligatoria para avanzar.";
+  }
+  if (to === "cerrada") {
+    if (!fecha) return "Fecha de atención obligatoria.";
+  }
+  body.estado = to;
+  if (to === "cerrada") body.accion = "Cierre del caso";
+  return "";
+}
+
+function guardarSeguimiento_(body) {
+  var id = String(body.id || "");
+  if (!id) return { ok: false, error: "Falta id" };
+  var map = leerSeguimientoMap_();
+  var prev = map[id] || { estado: "pendiente" };
+  var err = validarSeguimientoApi_(prev.estado, body);
+  if (err) return { ok: false, error: err };
+  var when = String(body.when || nowStamp_());
+  var payload = {
+    id: id,
+    estado: String(body.estado || "pendiente"),
+    accion: String(body.accion || ""),
+    fechaAtencion: String(body.fechaAtencion || ""),
+    observacion: textoCorrido_(body.observacion),
+    when: when,
+    usuario: String(body.usuario || ""),
+    text: textoCorrido_(body.text)
+  };
+  upsertSeguimiento_(payload);
+  var eventId = appendHistorial_(payload);
+  return {
+    ok: true,
+    id: id,
+    eventId: eventId,
+    when: when,
+    case: {
+      estado: payload.estado,
+      accion: payload.accion,
+      fechaAtencion: fechaAtencionIso_(payload.fechaAtencion),
+      observacion: payload.observacion,
+      actualizado: when,
+      usuario: payload.usuario
+    }
+  };
 }
 
 function withLock_(fn) {
@@ -566,5 +917,7 @@ function withLock_(fn) {
 }
 
 function json_(data) {
-  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
 }

@@ -63,7 +63,7 @@
 
   const IMG = window.QB_IMG || { check: "./icons/aprobacion.png", logo: "./assets/icon-192.png", supervisor: "./assets/Supervisor.png" };
   const PAGE = 6;
-  const APP_VERSION = "11.0";
+  const APP_VERSION = "11.7";
   const app = document.getElementById("app");
   const actions = document.getElementById("actions");
   const loader = document.getElementById("loader");
@@ -590,10 +590,11 @@
       }
     }
     const evaluador = keepEvaluador ? state.draft.evaluador : null;
-    const supervisor = keepEvaluador ? state.draft.supervisor : null;
+    const supervisor = state.draft.supervisor || null;
     state.draft = emptyDraft();
     state.draft.evaluador = evaluador;
     state.draft.supervisor = supervisor;
+    if (supervisor) localStorage.setItem("qb-responsable", JSON.stringify(supervisor));
     state.step = 1;
     state.maxReached = 1;
     state.query = "";
@@ -790,7 +791,7 @@
     try {
       const signal = netSignal(10000);
       const marcas = Date.now();
-      const response = await fetch(conConsulta_(syncUrl(), { dias: "1", t: marcas }), { cache: "no-store", redirect: "follow", signal });
+      const response = await fetch(conConsulta_(syncUrl(), { t: marcas }), { cache: "no-store", redirect: "follow", signal });
       if (!response.ok) throw new Error("api");
       const remote = await response.json();
       const lista = Array.isArray(remote) ? remote : [];
@@ -1447,9 +1448,12 @@
                   <em class="criterio-count">${esc(textoConteo(n))}</em>
                 </label>`;
             }).join("")}
+            <div class="obs-tile" role="note" aria-label="Recordatorio de observación">
+              No te olvides: la observación ayuda mucho a entender la incidencia registrada.
+            </div>
             <label class="field">
-              <span>Descripción del suceso <small class="field-limit">${esc(String(state.draft.descripcion || "").length)}/280</small></span>
-              <textarea id="suceso-nota" maxlength="280" rows="3" placeholder="Qué pasó (máx. 280)">${esc(state.draft.descripcion)}</textarea>
+              <span>Observación (obligatoria) <small class="field-limit">${esc(String(state.draft.descripcion || "").length)}/280</small></span>
+              <textarea id="suceso-nota" maxlength="280" rows="3" required placeholder="Qué pasó (máx. 280)">${esc(state.draft.descripcion)}</textarea>
             </label>
           </div>
         </div>
@@ -1661,9 +1665,6 @@
                 }).join("")}
               </div>
               <p class="audit-note is-${nivel.color}">${nivel.max ? `Acumulado de la misma incidencia: ${nivel.max}. Tolerancia de referencia: 3.` : "Sin incidencia registrada en este teléfono."}</p>
-              <div class="confirm-block">
-                <button type="button" class="btn btn-primary dt-send" data-act="confirmar">Guardar incidencia</button>
-              </div>
             </section>
           </div>
         </div>
@@ -1803,7 +1804,9 @@
   }
 
   function checklistOk() {
-    return !!(state.draft.marcados || []).length;
+    const marcados = !!(state.draft.marcados || []).length;
+    const nota = String(state.draft.descripcion || "").trim().length > 0;
+    return marcados && nota;
   }
 
   function canLeave(step) {
@@ -1836,7 +1839,7 @@
     if (state.screen === "acta" && state.viewing) {
       actions.innerHTML = `
         <button type="button" class="btn btn-ghost" data-act="back">Volver</button>
-        <button type="button" class="btn btn-primary" data-act="share">${icon("share", 18)} Compartir</button>`;
+        <button type="button" class="btn btn-primary dt-send" data-act="confirmar">Guardar incidencia</button>`;
       return;
     }
     actions.innerHTML = "";
@@ -2066,8 +2069,12 @@
       openPicker("supervisor");
       return;
     }
-    if (!checklistOk()) {
+    if (!(state.draft.marcados || []).length) {
       toast("Marca el suceso", "warn");
+      return;
+    }
+    if (!String(state.draft.descripcion || "").trim()) {
+      toast("Escribe la observación", "warn");
       return;
     }
     state.saving = true;
@@ -2994,7 +3001,7 @@
     const signal = netSignal(10000);
     const marcas = Date.now();
     const inicio = performance.now();
-    const response = await fetch(conConsulta_(syncUrl(), { dias: "1", t: marcas }), { cache: "no-store", redirect: "follow", signal });
+    const response = await fetch(conConsulta_(syncUrl(), { t: marcas }), { cache: "no-store", redirect: "follow", signal });
     let ok = false;
     if (response && response.ok) {
       const remote = await response.json().catch(() => null);
@@ -3222,6 +3229,7 @@
       const limit = target.closest("label") && target.closest("label").querySelector(".field-limit");
       if (limit) limit.textContent = `${state.draft.descripcion.length}/280`;
       persistDraft();
+      paintActions();
       return;
     }
     if (target.id === "otro") {
