@@ -63,7 +63,7 @@
 
   const IMG = window.QB_IMG || { check: "./icons/aprobacion.png", logo: "./assets/icon-192.png", supervisor: "./assets/Supervisor.png" };
   const PAGE = 6;
-  const APP_VERSION = "11.19";
+  const APP_VERSION = "11.21";
   const app = document.getElementById("app");
   const actions = document.getElementById("actions");
   const loader = document.getElementById("loader");
@@ -708,6 +708,7 @@
     if (state.scriptUrl) {
       return fetch(state.scriptUrl, {
         method: "POST",
+        mode: "no-cors",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ acta: copy }),
         signal
@@ -727,7 +728,7 @@
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         const response = await postActa(acta, netSignal(ms));
-        if (response.ok) return true;
+        if (response.ok || response.type === "opaque") return true;
         return false;
       } catch (error) {
         if (attempt === attempts - 1) return false;
@@ -946,11 +947,29 @@
   }
 
   function avisarPendientes(n) {
+    if (!n) return;
+    const body = n === 1 ? "1 pendiente se envió al Excel." : `${n} pendientes se enviaron al Excel.`;
+    toast(body);
     if (!("Notification" in window) || Notification.permission !== "granted") return;
-    const title = "Pendientes listos";
-    const body = n === 1 ? "1 acta ya se subió." : `${n} actas ya se subieron.`;
     try {
-      new Notification(title, { body, icon: "./assets/icon-192.png", tag: "qb-pendientes" });
+      new Notification("Pendientes enviados", {
+        body: n === 1 ? "Sin pendientes. Ya está en el Excel." : `Sin pendientes. ${n} incidencias ya están en el Excel.`,
+        icon: "./assets/icon-192.png",
+        tag: "qb-pendientes"
+      });
+    } catch (error) { /* el teléfono no mostró el aviso */ }
+  }
+
+  function avisarSubida(acta) {
+    const nombre = acta && acta.trabajador ? titleCase(acta.trabajador.nombre) : "";
+    toast("Incidencia subida correctamente");
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      new Notification("Incidencia subida", {
+        body: nombre ? `${nombre} ya está en el Excel. Sin pendientes.` : "Ya está en el Excel. Sin pendientes.",
+        icon: "./assets/icon-192.png",
+        tag: "qb-subida"
+      });
     } catch (error) { /* el teléfono no mostró el aviso */ }
   }
 
@@ -2476,12 +2495,22 @@
     if (navigator.onLine) {
       pushActa(acta, { attempts: 1, ms: 40000 })
         .then(async (uploaded) => {
-          if (!uploaded) return;
+          if (!uploaded) {
+            toast("Quedó pendiente y sube solo.", "warn");
+            setTimeout(() => flushPending(), 15000);
+            return;
+          }
           acta.pending = false;
           acta.synced = true;
           await idbPut(acta).catch(() => {});
+          avisarSubida(acta);
         })
-        .catch(() => {});
+        .catch(() => {
+          toast("Quedó pendiente y sube solo.", "warn");
+          setTimeout(() => flushPending(), 15000);
+        });
+    } else {
+      toast("Sin señal. Quedó pendiente.", "warn");
     }
   }
 
@@ -3211,6 +3240,7 @@
       if (state.scriptUrl) {
         await fetch(state.scriptUrl, {
           method: "POST",
+          mode: "no-cors",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({ action: "delete", id })
         });
@@ -3394,6 +3424,7 @@
   });
   window.addEventListener("online", () => {
     paintNet();
+    toast("Señal recuperada. Subiendo pendientes…");
     pullCampo();
   });
   window.addEventListener("offline", paintNet);
