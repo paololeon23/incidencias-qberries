@@ -7,7 +7,7 @@
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 74,
+  "count": 75,
   "updatedAt": "2026-08-21T15:35:00.000Z",
   "byDni": {
     "18851808": {
@@ -530,6 +530,13 @@
     },
     "77069445": {
       "nombre": "NUÑEZ DIANA MORELIA",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
+    "77687218": {
+      "nombre": "DIAZ CALDERON SHYRLEY",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
