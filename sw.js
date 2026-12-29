@@ -1,4 +1,4 @@
-const CACHE = "qb-compromiso-v58";
+const CACHE = "qb-compromiso-v59";
 
 const ASSETS = [
   "./",

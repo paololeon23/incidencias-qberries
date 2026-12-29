@@ -7,7 +7,7 @@
     "macroPartida": "COSTO DE COSECHA",
     "actividad": "SUPERVISOR DE COSECHA"
   },
-  "count": 75,
+  "count": 78,
   "updatedAt": "2026-08-21T15:35:00.000Z",
   "byDni": {
     "18851808": {
@@ -544,6 +544,13 @@
     },
     "77687218": {
       "nombre": "DIAZ CALDERON SHYRLEY",
+      "cargo": "SUPERVISOR DE COSECHA",
+      "celular": "",
+      "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
+      "encargadoDni": "77795510"
+    },
+    "19085520": {
+      "nombre": "RODRIGUEZ GUTIERREZ SANTOS RUBEN",
       "cargo": "SUPERVISOR DE COSECHA",
       "celular": "",
       "supervisorGlobal": "VERDE PINILLOS LUIS PABLITO",
